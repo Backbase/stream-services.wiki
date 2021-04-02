@@ -44,8 +44,8 @@ Matching between banks and DBS models is difficult and we want to make it easier
 
 Backbase Stream offers much easier approche that's built based on **Saga Design Pattern**. Stream also provides a standardized API that provides the orchestration of all needed DBS API with a single data model, this reduces the minimal endpoints you need to integrate to a single endpoint, then Backbase Stream deals with the underlying DBS integration endpoints to orchestrate the data model into DBS. 
 
-![](blob:https://chrisrichardson.net/i/sagas/Create_Order_Saga.png)
+![Saga Pattern](https://chrisrichardson.net/i/sagas/Create_Order_Saga.png)
 
-Saga Design Pattern: A saga pattern is a sequence of local transactions where each transaction updates data within a single service, more: <https://microservices.io/patterns/data/saga.html>
+> Saga Design Pattern: A saga pattern is a sequence of local transactions where each transaction updates data within a single service, more: <https://microservices.io/patterns/data/saga.html>
 
 For customers that still want to build their own ingestion services, Backbase Stream also useful to be used as a library to be a simple interface to DBS endpoints to make it easier for developers to build Data Ingestion Service.
