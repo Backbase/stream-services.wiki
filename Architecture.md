@@ -9,8 +9,24 @@ Stream SDK contains two main modules **Stream Parent** and **Stream Starter SDK 
 
 ### Stream SDK Modules
 
+Stream relays on the following modules/library to facilitate its communication with Backbase DBS, adobe stream unit of work, and OpenAPI support 
+
+TODO: Include the table
+
 ### Stream SDK Starter Core
+
+Stream SDK starter core is the parent module of all Stream starters modules as shown in the following figure.
+
+TODO: Include the chart
+
+TODO: Include the table
 
 ### Stream Services Modules
 
+Stream Services are the "out-of-the-box" components that talk to DBS and responsible for orchestrating calls to DBS.
+
+TODO: Include the table
+
 ### Stream Connectors
+
+TODO
