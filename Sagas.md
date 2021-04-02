@@ -1,0 +1,31 @@
+# Backbase Stream Sagas
+
+#### Legal Entity SAGA
+
+This Service is part of the legal-entity-core module and it creates Legal Entities and their supporting objects from an aggregate model (Legal Entity) that contains all info required to ingest one Customer or multiple customers in a hierarchy.
+
+-   For each Legal Entity object, it will either retrieve the existing Legal Entity or create a new one.
+
+-   Next, it will either create or update the Administrator users which are used to create a Master Service agreement.
+
+-   Next, After the users are created/retrieved and enriched with their internal Ids we can set up the Master Service
+
+-   Next, it will create/update product groups (Arrangements) if they exist in the Legal Entity model
+
+TODO: Include the diagram
+
+#### Product Ingestion SAGA
+
+This service is part of the stream-product module, it used implicitly in Legal Entity Saga and can be used independently, also it's responsible for ingesting customer products, arrangements, and set up user permissions.
+
+#### Transaction Ingestion SAGA
+
+TODO this service is not implemented yet
+
+#### Limit Ingestion SAGA
+
+TODO this service is not implemented yet
+
+#### Contacts Ingestion SAGA
+
+TODO this service is not implemented yet
