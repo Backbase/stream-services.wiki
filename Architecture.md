@@ -17,7 +17,7 @@ TODO: Include the table
 
 Stream SDK starter core is the parent module of all Stream starters modules as shown in the following figure.
 
-TODO: Include the chart
+TODO: Include the diagram
 
 TODO: Include the table
 
