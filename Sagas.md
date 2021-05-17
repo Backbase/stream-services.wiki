@@ -18,6 +18,13 @@ TODO: Include the diagram
 
 This service is part of the stream-product module, it used implicitly in Legal Entity Saga and can be used independently, also it's responsible for ingesting customer products, arrangements, and set up user permissions.
 
+#### Approvals Ingestion SAGA
+
+This service is part of the approvals-core module, and it creates Policies and Approval Types and their supporting objects, also it's responsible for ingesting/assigning all approvals flow.
+
+-   This is not idempotent implementation (due to lack of service-api. The request for improvements is created)
+-   For each Approval object, it will create a new one of Policy and Approval Type.
+
 #### Transaction Ingestion SAGA
 
 TODO this service is not implemented yet
