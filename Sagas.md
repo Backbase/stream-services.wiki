@@ -36,3 +36,7 @@ TODO this service is not implemented yet
 #### Contacts Ingestion SAGA
 
 TODO this service is not implemented yet
+
+#### Loans Ingestion SAGA
+
+This saga is implemented in the loans-core module, creating loans in DBS's `loan` service. The task for the SAGA is created and triggered in Product Ingestion SAGA as the loan itself is a specific type of arrangement and the arrangement should be created before corresponding loan.
