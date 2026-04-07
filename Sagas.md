@@ -1,6 +1,4 @@
-# Backbase Stream Sagas
-
-## Legal Entity SAGA
+# Legal Entity SAGA
 
 This Service is part of the legal-entity-core module and it creates Legal Entities and their supporting objects from an aggregate model (Legal Entity) that contains all info required to ingest one Customer or multiple customers in a hierarchy.
 
@@ -14,30 +12,30 @@ This Service is part of the legal-entity-core module and it creates Legal Entiti
 
 TODO: Include the diagram
 
-## Product Ingestion SAGA
+# Product Ingestion SAGA
 
 This service is part of the stream-product module, it used implicitly in Legal Entity Saga and can be used independently, also it's responsible for ingesting customer products, arrangements, and set up user permissions.
 
-## Approvals Ingestion SAGA
+# Approvals Ingestion SAGA
 
 This service is part of the approvals-core module, and it creates Policies and Approval Types and their supporting objects, also it's responsible for ingesting/assigning all approvals flow.
 
 -   This is not idempotent implementation (due to lack of service-api. The request for improvements is created)
 -   For each Approval object, it will create a new one of Policy and Approval Type.
 
-## Transaction Ingestion SAGA
+# Transaction Ingestion SAGA
 
 TODO this service is not implemented yet
 
-## Limit Ingestion SAGA
+# Limit Ingestion SAGA
 
 TODO this service is not implemented yet
 
-## Contacts Ingestion SAGA
+# Contacts Ingestion SAGA
 
 TODO this service is not implemented yet
 
-## Investment Ingestion SAGAs
+# Investment Ingestion SAGAs
 
 The investment module (`stream-investment/investment-core`) contains **three separate sagas** for wealth management data ingestion:
 
@@ -47,7 +45,7 @@ The investment module (`stream-investment/investment-core`) contains **three sep
 
 All three sagas are idempotent (safe to retry) and can be individually enabled/disabled via configuration flags (`wealth-enabled`, `asset-universe-enabled`, `content-enabled`).
 
-### Overview
+## Overview
 
 The `stream-investment` module orchestrates data ingestion for **Backbase Investment (Wealth Management)** services. It handles the complete lifecycle of investment data — from asset universe setup (markets, currencies, assets, prices) to client onboarding, portfolio creation, risk assessment, allocations, deposits, and content management (news & documents).
 
@@ -58,9 +56,9 @@ The module is implemented as a single Maven sub-module (`investment-core`) and e
 | `stream-investment` | Parent POM (`pom` packaging) |
 | `investment-core` | Core library containing sagas, services, models, and configuration |
 
-### Architecture
+## Architecture
 
-#### Saga + StreamTask Pattern
+### Saga + StreamTask Pattern
 
 Like all Stream Services modules, `stream-investment` follows the **Saga + StreamTask** pattern:
 
@@ -69,7 +67,7 @@ Like all Stream Services modules, `stream-investment` follows the **Saga + Strea
 - Each saga step is chained via `.flatMap()`, propagating the task through the reactive pipeline.
 - Task state is tracked (`ACCEPTED` → `IN_PROGRESS` → `COMPLETED` / `FAILED`) and history is recorded via `task.info()` / `task.error()`.
 
-#### Three Sagas
+### Three Sagas
 
 The investment module is decomposed into three separate sagas to allow independent execution of each concern:
 
@@ -83,7 +81,7 @@ Each saga can be **individually disabled** via configuration properties (see [Co
 
 ---
 
-### InvestmentSaga
+## InvestmentSaga
 
 The main saga that orchestrates investment **client and portfolio** ingestion. It executes the following steps sequentially:
 
@@ -99,7 +97,7 @@ upsertInvestmentPortfolioModels
                 → upsertPortfoliosAllocations
 ```
 
-#### Step Details
+### Step Details
 
 | # | Step | Description |
 |---|---|---|
@@ -113,7 +111,7 @@ upsertInvestmentPortfolioModels
 | 8 | **Upsert Portfolio Deposits** | Creates initial seed deposits for portfolios and generates deposit allocations |
 | 9 | **Upsert Portfolio Allocations** | Waits for async price tasks to finish, then generates portfolio allocations based on products and asset data |
 
-#### Data Model
+### Data Model
 
 ```
 InvestmentTask
@@ -128,7 +126,7 @@ InvestmentTask
         └── investmentAssetData: InvestmentAssetData    // Reference to asset data (for allocations)
 ```
 
-#### Error Handling
+### Error Handling
 
 - The saga catches all errors at the top level with `onErrorResume`, logging failures and returning the task in `FAILED` state.
 - Individual steps log errors with full context (`taskId`, counts) and record them in the task history.
@@ -136,7 +134,7 @@ InvestmentTask
 
 ---
 
-### InvestmentAssetUniverseSaga
+## InvestmentAssetUniverseSaga
 
 Orchestrates the ingestion of **static/reference data** for the investment universe:
 
@@ -151,7 +149,7 @@ upsertCurrencies
               → createIntradayPrices
 ```
 
-#### Step Details
+### Step Details
 
 | # | Step | Description |
 |---|---|---|
@@ -164,7 +162,7 @@ upsertCurrencies
 | 7 | **Upsert Prices** | Ingests historical close prices for assets (async bulk operation) |
 | 8 | **Create Intraday Prices** | Waits for close-price async tasks, then ingests intraday price data |
 
-#### Data Model
+### Data Model
 
 ```
 InvestmentAssetsTask
@@ -180,13 +178,13 @@ InvestmentAssetsTask
         └── intradayPriceAsyncTasks: List<GroupResult>  // Async task tracking for intraday prices
 ```
 
-#### Async Price Ingestion
+### Async Price Ingestion
 
 Price ingestion uses the **async bulk API** (`AsyncBulkGroupsApi`). Close prices are submitted as bulk groups, and the saga polls for completion before proceeding to intraday price ingestion. The `AsyncTaskService` handles polling and status checks.
 
 ---
 
-### InvestmentContentSaga
+## InvestmentContentSaga
 
 Orchestrates the ingestion of **content and news** for the investment platform:
 
@@ -197,7 +195,7 @@ upsertNewsTags
       → upsertContentDocuments
 ```
 
-#### Step Details
+### Step Details
 
 | # | Step | Description |
 |---|---|---|
@@ -206,7 +204,7 @@ upsertNewsTags
 | 3 | **Upsert Document Tags** | Creates or updates tags used to categorize content documents |
 | 4 | **Upsert Content Documents** | Creates or updates content document entries |
 
-#### Data Model
+### Data Model
 
 ```
 InvestmentContentTask
@@ -219,7 +217,7 @@ InvestmentContentTask
 
 ---
 
-### Service Layer
+## Service Layer
 
 The saga delegates all DBS API interactions to a set of thin service wrappers. Each service encapsulates a specific domain within the Investment Service API:
 
@@ -239,7 +237,7 @@ The saga delegates all DBS API interactions to a set of thin service wrappers. E
 | `WorkDayService` | _(none — utility)_ | Business day calculations |
 | `CustomIntegrationApiService` | Integration API (`/integration-api/v2/`) | Asset creation, model portfolio CRUD with image upload (deprecated since 8.6.0) |
 
-#### REST Template Services (Multipart Upload)
+### REST Template Services (Multipart Upload)
 
 Some operations require `multipart/form-data` uploads that the generated WebClient wrappers cannot handle. These use synchronous `RestTemplate`-based clients:
 
@@ -251,7 +249,7 @@ Some operations require `multipart/form-data` uploads that the generated WebClie
 
 These are configured in `InvestmentRestServiceApiConfiguration` using a separate synchronous `ApiClient`.
 
-#### Upsert Pattern
+### Upsert Pattern
 
 All services implement an **idempotent upsert pattern**:
 1. Attempt to **GET/LIST** the existing entity
@@ -262,9 +260,9 @@ This ensures safe re-execution and retry without duplicate data.
 
 ---
 
-### Configuration
+## Configuration
 
-#### Enabling/Disabling the Module
+### Enabling/Disabling the Module
 
 The entire investment module is conditional on a single property:
 
@@ -276,7 +274,7 @@ backbase:
         enabled: true   # Master switch — must be true for any investment bean to load
 ```
 
-#### Feature Flags
+### Feature Flags
 
 Individual saga flows can be toggled independently:
 
@@ -291,7 +289,7 @@ backbase:
         content-enabled: true          # InvestmentContentSaga
 ```
 
-#### Service-Level Tuning (`IngestConfigProperties`)
+### Service-Level Tuning (`IngestConfigProperties`)
 
 Fine-grained properties for portfolio, allocation, deposit, and asset ingestion behaviour:
 
@@ -321,7 +319,7 @@ backbase:
             risk-questions-page-size: 100
 ```
 
-#### DBS Client Connection
+### DBS Client Connection
 
 The Investment DBS client is configured via `CompositeApiClientConfig`:
 
@@ -334,7 +332,7 @@ backbase:
         # direct-uri: http://localhost:8080 # Use for direct connection (bypasses discovery)
 ```
 
-#### HTTP Client Tuning (`InvestmentWebClientProperties`)
+### HTTP Client Tuning (`InvestmentWebClientProperties`)
 
 Connection pool and timeout settings for the reactive WebClient:
 
@@ -355,7 +353,7 @@ backbase:
           evict-in-background-seconds: 120
 ```
 
-#### REST Template Integration API
+### REST Template Integration API
 
 For multipart upload operations, a separate synchronous client is configured:
 
@@ -370,7 +368,7 @@ backbase:
 
 ---
 
-### Spring Wiring
+## Spring Wiring
 
 The module uses `@Configuration` + `@Import` chains (no component scanning):
 
@@ -391,7 +389,7 @@ All beans are registered with `@ConditionalOnProperty(name = "backbase.bootstrap
 
 ---
 
-### API Endpoints Used
+## API Endpoints Used
 
 The module integrates with **46 unique Investment Service API endpoints** across 10 API groups:
 
@@ -413,7 +411,7 @@ The module integrates with **46 unique Investment Service API endpoints** across
 
 ---
 
-### Module Structure
+## Module Structure
 
 ```
 stream-investment/
@@ -515,7 +513,7 @@ stream-investment/
 
 ---
 
-### Build
+## Build
 
 ```bash
 # Build investment module only (with upstream dependencies)
@@ -529,7 +527,7 @@ mvn clean install -pl stream-investment/investment-core -am -DskipTest -Dmaven.t
 
 ---
 
-### Testing
+## Testing
 
 Tests follow the standard Stream Services patterns:
 
@@ -552,7 +550,7 @@ Tests follow the standard Stream Services patterns:
 
 ---
 
-### Key Design Decisions
+## Key Design Decisions
 
 1. **Three separate sagas** — Asset universe, client/portfolio, and content concerns are fully decoupled. This allows running asset setup independently (e.g., on a schedule) without re-processing clients.
 
@@ -566,6 +564,6 @@ Tests follow the standard Stream Services patterns:
 
 6. **Feature-flag granularity** — Each saga can be individually enabled/disabled, and fine-grained settings control concurrency, default values, and image ingestion.
 
-## Loans Ingestion SAGA
+# Loans Ingestion SAGA
 
 This saga is implemented in the loans-core module, creating loans in DBS's `loan` service. The task for the SAGA is created and triggered in Product Ingestion SAGA as the loan itself is a specific type of arrangement and the arrangement should be created before corresponding loan.
