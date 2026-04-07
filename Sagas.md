@@ -47,7 +47,7 @@ The investment module (`stream-investment/investment-core`) contains **three sep
 
 All three sagas are idempotent (safe to retry) and can be individually enabled/disabled via configuration flags (`wealth-enabled`, `asset-universe-enabled`, `content-enabled`).
 
-For full details, see the [Saga Investment](Saga-Investment) wiki page.
+For full details, see the [Sagas Investment](Sagas-Investment) wiki page.
 
 #### Loans Ingestion SAGA
 
