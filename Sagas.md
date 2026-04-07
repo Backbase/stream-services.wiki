@@ -1,6 +1,6 @@
 # Backbase Stream Sagas
 
-#### Legal Entity SAGA
+## Legal Entity SAGA
 
 This Service is part of the legal-entity-core module and it creates Legal Entities and their supporting objects from an aggregate model (Legal Entity) that contains all info required to ingest one Customer or multiple customers in a hierarchy.
 
@@ -14,30 +14,30 @@ This Service is part of the legal-entity-core module and it creates Legal Entiti
 
 TODO: Include the diagram
 
-#### Product Ingestion SAGA
+## Product Ingestion SAGA
 
 This service is part of the stream-product module, it used implicitly in Legal Entity Saga and can be used independently, also it's responsible for ingesting customer products, arrangements, and set up user permissions.
 
-#### Approvals Ingestion SAGA
+## Approvals Ingestion SAGA
 
 This service is part of the approvals-core module, and it creates Policies and Approval Types and their supporting objects, also it's responsible for ingesting/assigning all approvals flow.
 
 -   This is not idempotent implementation (due to lack of service-api. The request for improvements is created)
 -   For each Approval object, it will create a new one of Policy and Approval Type.
 
-#### Transaction Ingestion SAGA
+## Transaction Ingestion SAGA
 
 TODO this service is not implemented yet
 
-#### Limit Ingestion SAGA
+## Limit Ingestion SAGA
 
 TODO this service is not implemented yet
 
-#### Contacts Ingestion SAGA
+## Contacts Ingestion SAGA
 
 TODO this service is not implemented yet
 
-#### Investment Ingestion SAGAs
+## Investment Ingestion SAGAs
 
 The investment module (`stream-investment/investment-core`) contains **three separate sagas** for wealth management data ingestion:
 
@@ -49,6 +49,6 @@ All three sagas are idempotent (safe to retry) and can be individually enabled/d
 
 For full details, see the [Sagas Investment](Sagas-Investment) wiki page.
 
-#### Loans Ingestion SAGA
+## Loans Ingestion SAGA
 
 This saga is implemented in the loans-core module, creating loans in DBS's `loan` service. The task for the SAGA is created and triggered in Product Ingestion SAGA as the loan itself is a specific type of arrangement and the arrangement should be created before corresponding loan.
