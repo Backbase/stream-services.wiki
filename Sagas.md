@@ -1,569 +1,147 @@
-# Legal Entity SAGA
+# Ingestion Sagas (overview)
 
-This Service is part of the legal-entity-core module and it creates Legal Entities and their supporting objects from an aggregate model (Legal Entity) that contains all info required to ingest one Customer or multiple customers in a hierarchy.
+This page lists every saga in Stream Services, the module it lives in, what it ingests, which Backbase (DBS) services it calls and how you can start it. It also describes the behaviour all sagas share: task history, failure handling and retries. It is for developers and integrators who need to find the right saga or understand how Stream reports results. For the pattern itself, see [Architecture](Architecture). For adding your own saga, see [Extending Stream](Extending-Stream).
 
--   For each Legal Entity object, it will either retrieve the existing Legal Entity or create a new one.
+## What a saga is
 
--   Next, it will either create or update the Administrator users which are used to create a Master Service agreement.
+A saga is a class that implements `StreamTaskExecutor<T>`. It receives a `StreamTask` that wraps an aggregate (for example a `LegalEntity`), runs a chain of reactive steps and returns the same task. Each step calls DBS APIs through a service class and records what it did in the task history.
 
--   Next, After the users are created/retrieved and enriched with their internal Ids we can set up the Master Service
+```mermaid
+flowchart LR
+    A[Entry point<br/>REST, composition, bootstrap, library call] --> B[UnitOfWorkExecutor<br/>optional]
+    B --> C[StreamTaskExecutor<br/>saga.executeTask]
+    A --> C
+    C --> D[Service classes]
+    D --> E[DBS APIs]
+    C --> F[StreamTask history]
+```
 
--   Next, it will create/update product groups (Arrangements) if they exist in the Legal Entity model
+The `UnitOfWorkExecutor` is optional. Some entry points call `executeTask` directly. Others wrap tasks in a unit of work to run them asynchronously (see [Common behaviour](#common-behaviour)).
 
-TODO: Include the diagram
+## All sagas
 
-# Product Ingestion SAGA
+"Entry points" lists where the repository starts the saga. "Library only" means the saga is wired as a Spring bean but nothing in this repository calls it: you call it from your own code. API names in "DBS services" are the generated client interfaces that the saga, or the service class it uses, imports.
 
-This service is part of the stream-product module, it used implicitly in Legal Entity Saga and can be used independently, also it's responsible for ingesting customer products, arrangements, and set up user permissions.
+| Saga class | Module | What it ingests | DBS services called | Entry points | Idempotent | Details |
+|---|---|---|---|---|---|---|
+| [`LegalEntitySaga`](https://github.com/Backbase/stream-services/blob/master/stream-legal-entity/legal-entity-core/src/main/java/com/backbase/stream/LegalEntitySaga.java) | `legal-entity-core` | Legal entity hierarchy: realm link, parties, administrators, users, service agreement, job roles and profiles, limits, products, contacts, subsidiaries | Access Control (`LegalEntityApi`, `ServiceAgreementApi`, `FunctionGroupApi`, `DataGroupApi`, `AssignPermissionsApi`, `ArrangementsApi`), User Manager (`UserManagementApi`, `UserProfileManagementApi`), Identity (`IdentityManagementApi`, `IdentityIntegrationServiceApi`), Party management (`PartyManagementIntegrationApi`). Delegates to `BatchProductIngestionSaga`, `LimitsSaga`, `ContactsSaga`, `UserKindSegmentationSaga` | `legal-entity-http` (`POST /legal-entity`, `POST /async/legal-entity`), `legal-entity-composition-service`, `legal-entity-bootstrap-task` | Yes (upsert) | [Legal Entity Ingestion](Legal-Entity-Ingestion) |
+| [`LegalEntitySagaV2`](https://github.com/Backbase/stream-services/blob/master/stream-legal-entity/legal-entity-core/src/main/java/com/backbase/stream/LegalEntitySagaV2.java) | `legal-entity-core` | Legal entity part only: realm link, parties, administrators, users, limits, contacts, subsidiaries, customer access groups. Service agreements move to `ServiceAgreementSagaV2` | Same legal entity, user and party APIs as `LegalEntitySaga`; `CustomerAccessGroupSaga` for access groups | Library only | Yes (upsert) | [Legal Entity Ingestion](Legal-Entity-Ingestion) |
+| [`ServiceAgreementSagaV2`](https://github.com/Backbase/stream-services/blob/master/stream-legal-entity/legal-entity-core/src/main/java/com/backbase/stream/ServiceAgreementSagaV2.java) | `legal-entity-core` | Service agreement with job roles, job profiles, administrator permissions, limits, products, contacts, plans and customer access groups | Access Control via `AccessGroupService`, Plan Manager (`PlansApi`, `UserPlansApi`) | Library only | Yes (upsert) | [Legal Entity Ingestion](Legal-Entity-Ingestion) |
+| [`UpdatedServiceAgreementSaga`](https://github.com/Backbase/stream-services/blob/master/stream-legal-entity/legal-entity-core/src/main/java/com/backbase/stream/UpdatedServiceAgreementSaga.java) | `legal-entity-core` | Update of an existing service agreement, then its products and job profiles | Access Control via `AccessGroupService`, Arrangements (`ArrangementsApi`) | `legal-entity-http` (`PUT /service-agreement`, `PUT /async/service-agreement`) | Yes (updates an existing agreement) | [Legal Entity Ingestion](Legal-Entity-Ingestion) |
+| [`CustomerAccessGroupSaga`](https://github.com/Backbase/stream-services/blob/master/stream-legal-entity/legal-entity-core/src/main/java/com/backbase/stream/CustomerAccessGroupSaga.java) | `legal-entity-core` | Customer access groups. Skipped when `CustomerAccessGroupConfigurationProperties.enabled()` is false | Access Control (`CustomerAccessGroupApi`, `FunctionGroupApi`) | Called by `LegalEntitySagaV2` and `ServiceAgreementSagaV2` | Yes (upsert) | [Legal Entity Ingestion](Legal-Entity-Ingestion) |
+| [`UserKindSegmentationSaga`](https://github.com/Backbase/stream-services/blob/master/stream-audiences/audiences-core/src/main/java/com/backbase/stream/audiences/UserKindSegmentationSaga.java) | `audiences-core` | A "customer onboarded" event that segments a user (retail or SME) | Audiences (`HandlersServiceApi.customerOnboarded`) | Called by the legal entity sagas. Enabled with `backbase.stream.audiences.segmentation.user-kind.enabled` | No lookup: it sends an event | [Legal Entity Ingestion](Legal-Entity-Ingestion) |
+| [`ProductIngestionSaga`](https://github.com/Backbase/stream-services/blob/master/stream-product/product-ingestion-saga/src/main/java/com/backbase/stream/product/ProductIngestionSaga.java) | `product-ingestion-saga` | Product groups: arrangements, product-to-user permissions, business functions. Not a `StreamTaskExecutor`; it exposes `process(ProductGroupTask)` | Arrangements (`ArrangementsApi`), Access Control via `AccessGroupService`, Identity via `UserService` | Library only (see the batch subclass below) | Yes (upsert arrangements) | [Product Ingestion](Product-Ingestion) |
+| [`BatchProductIngestionSaga`](https://github.com/Backbase/stream-services/blob/master/stream-product/product-ingestion-saga/src/main/java/com/backbase/stream/product/BatchProductIngestionSaga.java) | `product-ingestion-saga` | Same data as `ProductIngestionSaga`, grouped into batches. A single `ProductGroupTask` is wrapped into a batch task | Same as `ProductIngestionSaga`, using batch arrangement upsert | `product-composition-service`; called by `LegalEntitySaga` | Yes (batch upsert) | [Product Ingestion](Product-Ingestion) |
+| [`LoansSaga`](https://github.com/Backbase/stream-services/blob/master/stream-loans/loans-core/src/main/java/com/backbase/stream/loan/LoansSaga.java) | `loans-core` | Loan arrangements, sent in batches of 50 | Loans (`LoansApi.postBatchUpsertLoans`) | Called by `ProductIngestionSaga`; has its own `LoansUnitOfWorkExecutor` | Yes (batch upsert) | [Limits, Approvals, Contacts and Loans](Limits-Approvals-Contacts-Loans) |
+| [`LimitsSaga`](https://github.com/Backbase/stream-services/blob/master/stream-limits/limits-core/src/main/java/com/backbase/stream/limit/LimitsSaga.java) | `limits-core` | Limits per user and entity. Skipped when `backbase.stream.limits.worker.enabled` is false | Limits (`LimitsServiceApi`: retrieval, create, update by UUID) | Called by the legal entity sagas; has its own `LimitsUnitOfWorkExecutor` | Yes (retrieve, then create or update) | [Limits, Approvals, Contacts and Loans](Limits-Approvals-Contacts-Loans) |
+| [`ContactsSaga`](https://github.com/Backbase/stream-services/blob/master/stream-contacts/contacts-core/src/main/java/com/backbase/stream/contact/ContactsSaga.java) | `contacts-core` | Contacts, posted in bulk per access context | Contacts (`ContactsApi.postContactsBulk`) | Called by the legal entity sagas; has its own `ContactsUnitOfWorkExecutor` | No (bulk POST, no lookup) | [Limits, Approvals, Contacts and Loans](Limits-Approvals-Contacts-Loans) |
+| [`ApprovalSaga`](https://github.com/Backbase/stream-services/blob/master/stream-approvals/approvals-core/src/main/java/com/backbase/stream/ApprovalSaga.java) | `approvals-core` | Approval types, policies, policy assignments, approval type levels | Approvals (`ApprovalTypesApi`, `PoliciesApi`, `PolicyAssignmentsApi`, `ApprovalTypeAssignmentsApi`); Access Control for service agreement lookup | `approvals-bootstrap-task` | No (POST only, no lookup) | [Limits, Approvals, Contacts and Loans](Limits-Approvals-Contacts-Loans) |
+| [`TransactionTaskExecutor`](https://github.com/Backbase/stream-services/blob/master/stream-transactions/transactions-core/src/main/java/com/backbase/stream/transaction/TransactionTaskExecutor.java) | `transactions-core` | Transactions, posted in batches. Fills `sequenceNumber` when it is missing or invalid | Transaction (`TransactionPresentationServiceApi.postTransactions`) | `transaction-composition-service` via `TransactionService`; `transactions-item-writer` | Stream sends a plain POST; duplicate handling is up to the DBS transaction service | [Transactions and Payment Orders](Transactions-and-Payment-Orders) |
+| [`PaymentOrderTaskExecutor`](https://github.com/Backbase/stream-services/blob/master/stream-payment-order/payment-order-core/src/main/java/com/backbase/stream/paymentorder/PaymentOrderTaskExecutor.java) | `payment-order-core` | Payment orders: create, update status, delete | Payment Order (`PaymentOrdersApi`: post, update by `BANKREFERENCEID`, delete) | `payment-order-composition-service` via `PaymentOrderService` | No (each create generates a new UUID) | [Transactions and Payment Orders](Transactions-and-Payment-Orders) |
+| [`PortfolioSaga`](https://github.com/Backbase/stream-services/blob/master/stream-portfolio/portfolio-core/src/main/java/com/backbase/stream/portfolio/PortfolioSaga.java) | `portfolio-core` | Regions, asset classes, instruments, portfolios, positions, aggregate portfolios | Portfolio (`PortfolioManagementApi`, `PositionManagementApi`, `AggregatePortfolioManagementApi` and related), Instrument (`InstrumentManagementApi`, `InstrumentAssetClassManagementApi`, `InstrumentRegionManagementApi` and related) | `portfolio-http` (`/portfolios/...` batch endpoints), `portfolio-bootstrap-task` | Yes (upsert steps) | [Portfolio Ingestion](Portfolio-Ingestion) |
+| [`InvestmentSaga`](https://github.com/Backbase/stream-services/blob/master/stream-investment/investment-core/src/main/java/com/backbase/stream/investment/saga/InvestmentSaga.java) | `investment-core` | Investment clients, risk questions and assessments, model portfolios, investment products, portfolios, trading accounts, deposits, allocations, withdrawals. Skipped when `wealth-enabled` is false | Investment (`ClientApi`, `RiskAssessmentApi`, `InvestmentProductsApi`, `PortfolioApi`, `PortfolioTradingAccountsApi`, `PaymentsApi`, `AllocationsApi`, `AssetUniverseApi`, `AsyncBulkGroupsApi`) | Library only | Yes (upsert) | [Investment Ingestion](Investment-Ingestion) |
+| [`InvestmentAssetUniverseSaga`](https://github.com/Backbase/stream-services/blob/master/stream-investment/investment-core/src/main/java/com/backbase/stream/investment/saga/InvestmentAssetUniverseSaga.java) | `investment-core` | Currencies, markets, special days, asset category types and categories, assets, prices, intraday prices. Skipped when `asset-universe-enabled` is false | Investment (`CurrencyApi`, `AssetUniverseApi`, `AsyncBulkGroupsApi`) | Library only | Yes (upsert) | [Investment Ingestion](Investment-Ingestion) |
+| [`InvestmentContentSaga`](https://github.com/Backbase/stream-services/blob/master/stream-investment/investment-core/src/main/java/com/backbase/stream/investment/saga/InvestmentContentSaga.java) | `investment-core` | Market news tags and entries, document tags, content documents. Skipped when `content-enabled` is false | Investment (`ContentApi`) | Library only | Yes (upsert) | [Investment Ingestion](Investment-Ingestion) |
 
-# Approvals Ingestion SAGA
+The three investment flags live under `backbase.bootstrap.ingestions.investment` (`wealth-enabled`, `asset-universe-enabled`, `content-enabled`; all default to `true`). The investment beans exist only when `backbase.bootstrap.ingestions.investment.enabled` is `true`.
 
-This service is part of the approvals-core module, and it creates Policies and Approval Types and their supporting objects, also it's responsible for ingesting/assigning all approvals flow.
+### Supporting services (not sagas)
 
--   This is not idempotent implementation (due to lack of service-api. The request for improvements is created)
--   For each Approval object, it will create a new one of Policy and Approval Type.
+These modules hold service classes that the sagas call. They have no `StreamTaskExecutor` of their own.
 
-# Transaction Ingestion SAGA
+| Module | Class | Used by |
+|---|---|---|
+| `access-control-core` | `AccessGroupService`, `LegalEntityService`, `UserService`, `UserProfileService`, `CustomerAccessGroupService` | Legal entity, service agreement, product and approval sagas |
+| `customer-profile-core` | `CustomerProfileService` (`PartyManagementIntegrationApi`) | Legal entity sagas (party setup) |
+| `plan-manager-core` | `PlansService` (`PlansApi`, `UserPlansApi`) | `ServiceAgreementSagaV2` |
+| `product-core` | `ArrangementService` (`ArrangementsApi`) | Product sagas, `UpdatedServiceAgreementSaga` |
 
-TODO this service is not implemented yet
+### Which entry point to use
 
-# Limit Ingestion SAGA
-
-TODO this service is not implemented yet
-
-# Contacts Ingestion SAGA
-
-TODO this service is not implemented yet
-
-# Investment Ingestion SAGAs
-
-The investment module (`stream-investment/investment-core`) contains **three separate sagas** for wealth management data ingestion:
-
--   **InvestmentSaga** — Orchestrates client onboarding, portfolio products, portfolios, trading accounts, deposits, allocations, risk assessments, and model portfolios. Executes 9 sequential steps from client creation through allocation generation.
--   **InvestmentAssetUniverseSaga** — Ingests static/reference data: currencies, markets, market special days, asset category types, asset categories, assets, close prices, and intraday prices. Uses async bulk API for price ingestion.
--   **InvestmentContentSaga** — Ingests content management data: market news tags, news entries, document tags, and content documents.
-
-All three sagas are idempotent (safe to retry) and can be individually enabled/disabled via configuration flags (`wealth-enabled`, `asset-universe-enabled`, `content-enabled`).
-
-## Overview
-
-The `stream-investment` module orchestrates data ingestion for **Backbase Investment (Wealth Management)** services. It handles the complete lifecycle of investment data — from asset universe setup (markets, currencies, assets, prices) to client onboarding, portfolio creation, risk assessment, allocations, deposits, and content management (news & documents).
-
-The module is implemented as a single Maven sub-module (`investment-core`) and exposes **three independent sagas**, each responsible for a distinct domain within the investment ingestion workflow.
-
-| Artifact | Description |
+| You want to | Use |
 |---|---|
-| `stream-investment` | Parent POM (`pom` packaging) |
-| `investment-core` | Core library containing sagas, services, models, and configuration |
+| Send legal entities over REST | `legal-entity-http`: `POST /legal-entity` (synchronous), `POST /async/legal-entity` (unit of work) |
+| Update a service agreement over REST | `legal-entity-http`: `PUT /service-agreement`, `PUT /async/service-agreement` |
+| Poll an async request | `GET /async/legal-entity/{unitOfWorkId}`, `GET /async/service-agreement/{unitOfWorkId}` |
+| Send portfolios over REST | `portfolio-http`: `POST /portfolios` and the `/portfolios/.../batch` endpoints |
+| Pull data from a core banking system | A composition service. See [Stream Compositions](Stream-Compositions) |
+| Load a fixed data set at startup | A bootstrap task. See [Bootstrap Task](Bootstrap-Task) |
+| Run `LegalEntitySagaV2`, `ServiceAgreementSagaV2`, the investment sagas, or any saga inside your own app | Inject the bean and call `executeTask`. See [Extending Stream](Extending-Stream) |
 
-## Architecture
+The REST contracts are the OpenAPI specs under [`api/`](https://github.com/Backbase/stream-services/tree/master/api).
 
-### Saga + StreamTask Pattern
+## Common behaviour
 
-Like all Stream Services modules, `stream-investment` follows the **Saga + StreamTask** pattern:
+### Task history
 
-- **`StreamTask`** subclasses wrap the aggregate ingestion data.
-- **Saga** classes implement `StreamTaskExecutor<T>` with `executeTask(T)` returning `Mono<T>`.
-- Each saga step is chained via `.flatMap()`, propagating the task through the reactive pipeline.
-- Task state is tracked (`ACCEPTED` → `IN_PROGRESS` → `COMPLETED` / `FAILED`) and history is recorded via `task.info()` / `task.error()`.
+Every `StreamTask` carries a `history` list of `TaskHistory` entries. A saga adds an entry with one of three methods:
 
-### Three Sagas
-
-The investment module is decomposed into three separate sagas to allow independent execution of each concern:
-
-| Saga | Task Class | Data Class | Purpose |
-|---|---|---|---|
-| `InvestmentSaga` | `InvestmentTask` | `InvestmentData` | Client onboarding, portfolio products, portfolios, trading accounts, deposits, allocations, risk assessments, model portfolios |
-| `InvestmentAssetUniverseSaga` | `InvestmentAssetsTask` | `InvestmentAssetData` | Currencies, markets, market special days, asset category types, asset categories, assets, close prices, intraday prices |
-| `InvestmentContentSaga` | `InvestmentContentTask` | `InvestmentContentData` | Market news tags, market news entries, document tags, content documents |
-
-Each saga can be **individually disabled** via configuration properties (see [Configuration](#configuration)).
-
----
-
-## InvestmentSaga
-
-The main saga that orchestrates investment **client and portfolio** ingestion. It executes the following steps sequentially:
-
-```
-upsertInvestmentPortfolioModels
-  → upsertClients
-    → upsertRiskQuestions
-      → upsertRiskAssessments
-        → upsertInvestmentProducts
-          → upsertInvestmentPortfolios
-            → upsertPortfolioTradingAccounts
-              → upsertInvestmentPortfolioDeposits
-                → upsertPortfoliosAllocations
-```
-
-### Step Details
-
-| # | Step | Description |
+| Method | Severity | Use |
 |---|---|---|
-| 1 | **Upsert Portfolio Models** | Creates or updates model portfolios (financial advice templates) with allocation definitions |
-| 2 | **Upsert Clients** | Creates or updates investment client records, linking internal user IDs with external user IDs and legal entities |
-| 3 | **Upsert Risk Questions** | Creates or updates risk assessment questionnaires extracted from portfolio risk assessment data |
-| 4 | **Upsert Risk Assessments** | Creates or updates user risk assessment responses, matching assessments to clients by username |
-| 5 | **Upsert Investment Products** | Creates or updates portfolio products (e.g., `SELF_TRADING` type) for each investment arrangement |
-| 6 | **Upsert Investment Portfolios** | Creates or updates portfolios with client associations resolved from legal entity external IDs |
-| 7 | **Upsert Portfolio Trading Accounts** | Creates or updates trading accounts associated with portfolios |
-| 8 | **Upsert Portfolio Deposits** | Creates initial seed deposits for portfolios and generates deposit allocations |
-| 9 | **Upsert Portfolio Allocations** | Waits for async price tasks to finish, then generates portfolio allocations based on products and asset data |
+| `task.info(entity, operation, result, externalId, internalId, message, args...)` | `INFO` | A step ran |
+| `task.warn(...)` | `WARN` | A step went on despite a problem |
+| `task.error(...)` | `ERROR` | A step failed. Also sets `task.error` to the message |
 
-### Data Model
+Each entry stores the timestamp, entity, operation, result, external id, internal id, message and, for errors, the error message. `task.logSummary()` logs the whole history.
 
-```
-InvestmentTask
-  └── InvestmentData
-        ├── clientUsers: List<ClientUser>              // Users to onboard as investment clients
-        ├── investmentArrangements: List<InvestmentArrangement>  // Arrangement definitions
-        ├── modelPortfolios: List<ModelPortfolio>       // Model portfolio templates
-        ├── portfolioProducts: List<PortfolioProduct>   // Created portfolio products
-        ├── portfolios: List<InvestmentPortfolio>       // Created portfolios
-        ├── investmentPortfolioTradingAccounts: List<InvestmentPortfolioTradingAccount>
-        ├── portfolioRiskAssessments: List<PortfolioRiskAssessment>
-        └── investmentAssetData: InvestmentAssetData    // Reference to asset data (for allocations)
-```
+The `result` is a free-form string. The legal entity, access control and product sagas use this set:
 
-### Error Handling
-
-- The saga catches all errors at the top level with `onErrorResume`, logging failures and returning the task in `FAILED` state.
-- Individual steps log errors with full context (`taskId`, counts) and record them in the task history.
-- Portfolio deposit creation failures are handled gracefully with `onErrorResume(Mono.empty())` to avoid blocking the rest of the flow.
-
----
-
-## InvestmentAssetUniverseSaga
-
-Orchestrates the ingestion of **static/reference data** for the investment universe:
-
-```
-upsertCurrencies
-  → upsertMarkets
-    → upsertMarketSpecialDays
-      → upsertAssetCategoryTypes
-        → upsertAssetCategories
-          → upsertAssets
-            → upsertPrices
-              → createIntradayPrices
-```
-
-### Step Details
-
-| # | Step | Description |
-|---|---|---|
-| 1 | **Upsert Currencies** | Creates or updates supported currencies |
-| 2 | **Upsert Markets** | Creates or updates stock exchange markets (with session times, timezones) |
-| 3 | **Upsert Market Special Days** | Creates or updates market holidays and special trading days |
-| 4 | **Upsert Asset Category Types** | Creates or updates asset classification type definitions |
-| 5 | **Upsert Asset Categories** | Creates or updates asset categories with optional logo images |
-| 6 | **Upsert Assets** | Creates or updates financial instruments (ISIN-based), optionally with logo images |
-| 7 | **Upsert Prices** | Ingests historical close prices for assets (async bulk operation) |
-| 8 | **Create Intraday Prices** | Waits for close-price async tasks, then ingests intraday price data |
-
-### Data Model
-
-```
-InvestmentAssetsTask
-  └── InvestmentAssetData
-        ├── currencies: List<Currency>
-        ├── markets: List<Market>
-        ├── marketSpecialDays: List<MarketSpecialDay>
-        ├── assetCategoryTypes: List<AssetCategoryType>
-        ├── assetCategories: List<AssetCategoryEntry>
-        ├── assets: List<Asset>
-        ├── assetPrices: List<AssetPrice>
-        ├── priceAsyncTasks: List<GroupResult>          // Async task tracking for close prices
-        └── intradayPriceAsyncTasks: List<GroupResult>  // Async task tracking for intraday prices
-```
-
-### Async Price Ingestion
-
-Price ingestion uses the **async bulk API** (`AsyncBulkGroupsApi`). Close prices are submitted as bulk groups, and the saga polls for completion before proceeding to intraday price ingestion. The `AsyncTaskService` handles polling and status checks.
-
----
-
-## InvestmentContentSaga
-
-Orchestrates the ingestion of **content and news** for the investment platform:
-
-```
-upsertNewsTags
-  → upsertNewsContent
-    → upsertDocumentTags
-      → upsertContentDocuments
-```
-
-### Step Details
-
-| # | Step | Description |
-|---|---|---|
-| 1 | **Upsert News Tags** | Creates or updates tags used to categorize market news |
-| 2 | **Upsert News Content** | Creates or updates market news entries with optional thumbnails |
-| 3 | **Upsert Document Tags** | Creates or updates tags used to categorize content documents |
-| 4 | **Upsert Content Documents** | Creates or updates content document entries |
-
-### Data Model
-
-```
-InvestmentContentTask
-  └── InvestmentContentData
-        ├── marketNewsTags: List<ContentTag>
-        ├── marketNews: List<MarketNewsEntry>
-        ├── documentTags: List<ContentTag>
-        └── documents: List<ContentDocumentEntry>
-```
-
----
-
-## Service Layer
-
-The saga delegates all DBS API interactions to a set of thin service wrappers. Each service encapsulates a specific domain within the Investment Service API:
-
-| Service | DBS API(s) Used | Responsibility |
-|---|---|---|
-| `InvestmentClientService` | `ClientApi` | Create, list, get, patch, update investment clients |
-| `InvestmentPortfolioService` | `PortfolioApi`, `InvestmentProductsApi`, `PaymentsApi`, `PortfolioTradingAccountsApi` | Portfolio products, portfolios, deposits, trading accounts |
-| `InvestmentAssetUniverseService` | `AssetUniverseApi`, `InvestmentRestAssetUniverseService` | Markets, assets, asset categories, category types, special days |
-| `InvestmentModelPortfolioService` | `FinancialAdviceApi`, `CustomIntegrationApiService` | Model portfolio CRUD |
-| `InvestmentPortfolioAllocationService` | `AllocationsApi`, `InvestmentApi`, `AssetUniverseApi`, `CustomIntegrationApiService` | Portfolio allocations, orders, asset prices for allocation calculation |
-| `InvestmentAssetPriceService` | `AssetUniverseApi` | Historical close price ingestion |
-| `InvestmentIntradayAssetPriceService` | `AssetUniverseApi` | Intraday price ingestion |
-| `InvestmentCurrencyService` | `CurrencyApi` | Currency CRUD |
-| `InvestmentRiskAssessmentService` | `RiskAssessmentApi` | Risk assessment CRUD per client |
-| `InvestmentRiskQuestionaryService` | `RiskAssessmentApi` | Risk question/questionnaire management |
-| `AsyncTaskService` | `AsyncBulkGroupsApi` | Polls bulk operation status for async tasks |
-| `WorkDayService` | _(none — utility)_ | Business day calculations |
-| `CustomIntegrationApiService` | Integration API (`/integration-api/v2/`) | Asset creation, model portfolio CRUD with image upload (deprecated since 8.6.0) |
-
-### REST Template Services (Multipart Upload)
-
-Some operations require `multipart/form-data` uploads that the generated WebClient wrappers cannot handle. These use synchronous `RestTemplate`-based clients:
-
-| Service | Purpose |
+| Result | Meaning |
 |---|---|
-| `InvestmentRestAssetUniverseService` | Asset and asset category logo/image uploads via PATCH |
-| `InvestmentRestNewsContentService` | News content entry creation/update with thumbnail uploads |
-| `InvestmentRestDocumentContentService` | Content document creation/update with file uploads |
+| `created` | The entity did not exist and Stream created it |
+| `updated` | The entity existed and Stream changed it |
+| `exists` | The entity existed and needed no change |
+| `removed` | Stream removed the entity |
+| `skipped` | Stream did not process the entity |
+| `rejected` | Stream refused the input, for example a validation error or a missing parent |
+| `failed` | A DBS call or step failed |
 
-These are configured in `InvestmentRestServiceApiConfiguration` using a separate synchronous `ApiClient`.
+Other sagas use their own words: `LimitsSaga`, `ContactsSaga` and `UserKindSegmentationSaga` write `success` or `error`; `TransactionTaskExecutor` writes `success` or `failed`; `LoansSaga` writes `success`. Treat `result` as a label, not as an enum.
 
-### Upsert Pattern
+### How failures surface
 
-All services implement an **idempotent upsert pattern**:
-1. Attempt to **GET/LIST** the existing entity
-2. If found → **PATCH/PUT** to update
-3. If not found (404) → **POST** to create
+1. A step catches the error. For `WebClientResponseException` it logs the response body and calls `task.error(...)`. For other errors it uses the exception message.
+2. The step returns `Mono.error(new StreamTaskException(task, cause, message))`. The exception holds the task, so you can read the history after a failure.
+3. What happens next depends on the entry point:
+   - **Direct call** (`executeTask`, `POST /legal-entity`): the error propagates to the caller as a reactive error.
+   - **Unit of work** (`UnitOfWorkExecutor`): the executor catches the error, sets the task state to `FAILED`, stores the message in `task.error` and logs the task history. The unit of work then ends in state `FAILED` or `FAILED_RETRIES_EXHAUSTED`. The caller reads the state with the `GET /async/...` endpoints.
+4. A few flows can continue after a failure. `ContactsSaga` reads `backbase.stream.contact.worker.continue-on-error`: when true it writes a `WARN` entry and returns the task; otherwise it writes an `ERROR` entry and returns an empty result. `TransactionsItemWriter` reads `backbase.stream.transaction.worker.continue-on-error` to decide whether a failed unit of work stops the batch job.
+5. `UpdatedServiceAgreementSaga` ends with `checkFailure` and logs all `ERROR` entries of the task in one line when it fails.
 
-This ensures safe re-execution and retry without duplicate data.
+Task states are `ACCEPTED`, `IN_PROGRESS`, `FAILED`, `COMPLETED`. Unit of work states are `NEW`, `ACCEPTED`, `IN_PROGRESS`, `FAILED`, `FAILED_RETRIES_EXHAUSTED`, `COMPLETED`, `ROLLBACK_IN_PROGRESS`, `ROLLBACK_COMPLETED`, `ROLLBACK_FAILED`. Most sagas implement `rollBack` as a no-op.
 
----
+### Retries
 
-## Configuration
+This repository does not re-run a failed unit of work automatically. What exists:
 
-### Enabling/Disabling the Module
+- **Retry bookkeeping.** When a unit of work ends with a failed task, `UnitOfWorkExecutor` checks `retries < maxRetries`. If true, it increments `retries`, sets `nextAttemptAt` to now plus `retryDuration` and sets the state to `FAILED`. If false, it sets the state to `FAILED_RETRIES_EXHAUSTED`. Nothing in the repository reads `nextAttemptAt` to start a new run. `UnitOfWorkRepository.findAllByNextAttemptAtBefore` exists for a scheduler you write yourself.
+- **Defaults** from `StreamWorkerConfiguration`, the base class of the worker properties listed under Worker properties (except product): `taskExecutors = 1`, `maxRetries = 3`, `bufferSize = 10`, `bufferMaxTime = 100ms`, `retryDuration = 1 minute`, `rateLimit = -1`.
+- **In-memory storage.** The default `InMemoryReactiveUnitOfWorkRepository` deletes a unit of work after it ends. A restart loses all state.
+- **HTTP retry in the investment services.** Some investment services retry DBS calls with `Retry.backoff(3, ...)`.
 
-The entire investment module is conditional on a single property:
+Most sagas are upserts, so the practical retry is to send the same payload again. Do not do this blindly for the non-idempotent flows in the table (`ApprovalSaga`, `ContactsSaga`, `PaymentOrderTaskExecutor`): a second run can create duplicates or fail on conflict.
 
-```yaml
-backbase:
-  bootstrap:
-    ingestions:
-      investment:
-        enabled: true   # Master switch — must be true for any investment bean to load
-```
+### Worker properties
 
-### Feature Flags
+Each module that runs units of work has a properties class. All except the product one extend `StreamWorkerConfiguration`:
 
-Individual saga flows can be toggled independently:
-
-```yaml
-backbase:
-  bootstrap:
-    ingestions:
-      investment:
-        enabled: true
-        wealth-enabled: true           # InvestmentSaga (clients, portfolios, etc.)
-        asset-universe-enabled: true   # InvestmentAssetUniverseSaga
-        content-enabled: true          # InvestmentContentSaga
-```
-
-### Service-Level Tuning (`IngestConfigProperties`)
-
-Fine-grained properties for portfolio, allocation, deposit, and asset ingestion behaviour:
-
-```yaml
-backbase:
-  bootstrap:
-    ingestions:
-      investment:
-        config:
-          portfolio:
-            default-currency: EUR         # ISO 4217 currency for new portfolios
-            activation-past-months: 1     # How far back to set activation date
-          allocation:
-            model-portfolio-allocation-asset: "model_portfolio.allocation.asset"
-            allocation-concurrency: 5
-            default-amount: 10000.0
-          deposit:
-            provider: null                # Payment provider ID (set for non-mock)
-            default-amount: 10000.0       # Seed deposit amount
-          asset:
-            ingest-images: true           # Upload asset/category logos
-            market-concurrency: 5
-            market-special-day-concurrency: 5
-            asset-category-concurrency: 5
-            asset-category-type-concurrency: 5
-          assessment:
-            risk-questions-page-size: 100
-```
-
-### DBS Client Connection
-
-The Investment DBS client is configured via `CompositeApiClientConfig`:
-
-```yaml
-backbase:
-  communication:
-    services:
-      investment:
-        service-id: investment             # Spring Cloud service discovery ID
-        # direct-uri: http://localhost:8080 # Use for direct connection (bypasses discovery)
-```
-
-### HTTP Client Tuning (`InvestmentWebClientProperties`)
-
-Connection pool and timeout settings for the reactive WebClient:
-
-```yaml
-backbase:
-  communication:
-    services:
-      investment:
-        http-client:
-          max-connections: 100
-          max-idle-time-minutes: 5
-          max-life-time-minutes: 10
-          max-pending-acquires: 200
-          pending-acquire-timeout-millis: 45000
-          connect-timeout-seconds: 10
-          read-timeout-seconds: 30
-          write-timeout-seconds: 30
-          evict-in-background-seconds: 120
-```
-
-### REST Template Integration API
-
-For multipart upload operations, a separate synchronous client is configured:
-
-```yaml
-backbase:
-  investment:
-    communication:
-      integration:
-        service-id: investment
-        service-url: ""
-```
-
----
-
-## Spring Wiring
-
-The module uses `@Configuration` + `@Import` chains (no component scanning):
-
-```
-InvestmentServiceConfiguration                   ← Main entry point
-  ├── @Import(DbsApiClientsAutoConfiguration)    ← Base DBS client auto-config
-  ├── @Import(InvestmentClientConfig)            ← Investment API client beans
-  │     ├── ApiClient (investmentApiClient)
-  │     ├── ClientApi, PortfolioApi, InvestmentProductsApi, ...
-  │     └── All 12+ Investment DBS API beans
-  ├── @Import(InvestmentWebClientConfiguration)  ← Connection pool & timeouts
-  ├── @Import(InvestmentRestServiceApiConfiguration) ← REST Template clients
-  ├── Service beans (InvestmentClientService, InvestmentPortfolioService, ...)
-  └── Saga beans (InvestmentSaga, InvestmentAssetUniverseSaga, InvestmentContentSaga)
-```
-
-All beans are registered with `@ConditionalOnProperty(name = "backbase.bootstrap.ingestions.investment.enabled")`, so the entire module is inactive unless explicitly enabled.
-
----
-
-## API Endpoints Used
-
-The module integrates with **46 unique Investment Service API endpoints** across 10 API groups:
-
-| API Group | Endpoints | Operations |
-|---|---|---|
-| Asset Universe API | 17 | Markets, assets, categories, category types, special days, prices |
-| Client API | 5 | Client CRUD |
-| Investment Products API | 3 | Portfolio product CRUD |
-| Portfolio API | 3 | Portfolio CRUD |
-| Financial Advice API | 3 | Model portfolio CRUD |
-| Allocations API | 3 | Portfolio allocation CRUD |
-| Content API | 3 | News/document content CRUD |
-| Payments API | 2 | Deposit CRUD |
-| Investment API | 2 | Order CRUD |
-| Async Bulk Groups API | 1 | Bulk operation status polling |
-| **Integration API** | **4** | Asset creation, model portfolio CRUD, allocation creation _(deprecated since 8.6.0)_ |
-
-> For the full endpoint list, see [`INVESTMENT_API_ENDPOINTS_USED.md`](../stream-investment/INVESTMENT_API_ENDPOINTS_USED.md).
-
----
-
-## Module Structure
-
-```
-stream-investment/
-├── pom.xml                                  # Parent POM
-├── INVESTMENT_API_ENDPOINTS_USED.md         # Complete API endpoint reference
-└── investment-core/
-    ├── pom.xml                              # Core module POM (boat-maven-plugin for code generation)
-    └── src/
-        ├── main/java/com/backbase/stream/
-        │   ├── configuration/
-        │   │   ├── InvestmentServiceConfiguration.java          # Main @Configuration (entry point)
-        │   │   ├── InvestmentClientConfig.java                  # DBS API client beans
-        │   │   ├── InvestmentWebClientConfiguration.java        # Connection pool & timeouts
-        │   │   ├── InvestmentWebClientProperties.java           # HTTP client properties
-        │   │   ├── InvestmentRestServiceApiConfiguration.java   # RestTemplate clients
-        │   │   ├── InvestmentIngestionConfigurationProperties.java  # Feature flags
-        │   │   └── IngestConfigProperties.java                  # Fine-grained service config
-        │   └── investment/
-        │       ├── saga/
-        │       │   ├── InvestmentSaga.java                      # Main client/portfolio saga
-        │       │   ├── InvestmentAssetUniverseSaga.java         # Asset universe saga
-        │       │   └── InvestmentContentSaga.java               # Content/news saga
-        │       ├── service/
-        │       │   ├── InvestmentClientService.java
-        │       │   ├── InvestmentPortfolioService.java
-        │       │   ├── InvestmentAssetUniverseService.java
-        │       │   ├── InvestmentModelPortfolioService.java
-        │       │   ├── InvestmentPortfolioAllocationService.java
-        │       │   ├── InvestmentAssetPriceService.java
-        │       │   ├── InvestmentIntradayAssetPriceService.java
-        │       │   ├── InvestmentCurrencyService.java
-        │       │   ├── InvestmentRiskAssessmentService.java
-        │       │   ├── InvestmentRiskQuestionaryService.java
-        │       │   ├── AsyncTaskService.java
-        │       │   ├── CustomIntegrationApiService.java
-        │       │   ├── WorkDayService.java
-        │       │   ├── AssetMapper.java                         # MapStruct mapper
-        │       │   └── resttemplate/
-        │       │       ├── InvestmentRestAssetUniverseService.java
-        │       │       ├── InvestmentRestNewsContentService.java
-        │       │       ├── InvestmentRestDocumentContentService.java
-        │       │       ├── ContentMapper.java
-        │       │       └── RestTemplateAssetMapper.java
-        │       ├── model/                                       # Domain model POJOs
-        │       │   ├── InvestmentPortfolio.java
-        │       │   ├── InvestmentPortfolioTradingAccount.java
-        │       │   ├── AssetCategoryEntry.java
-        │       │   ├── AssetWithMarketAndLatestPrice.java
-        │       │   ├── ContentDocumentEntry.java
-        │       │   ├── ContentTag.java
-        │       │   ├── ExpandedLatestPrice.java
-        │       │   ├── ExpandedMarket.java
-        │       │   ├── MarketNewsEntry.java
-        │       │   ├── PaginatedExpandedAssetList.java
-        │       │   ├── QuestionChoice.java
-        │       │   ├── RiskQuestion.java
-        │       │   ├── UpsertPartition.java
-        │       │   └── UserRiskAssessment.java
-        │       ├── InvestmentTask.java                          # StreamTask — main saga
-        │       ├── InvestmentAssetsTask.java                    # StreamTask — asset universe
-        │       ├── InvestmentContentTask.java                   # StreamTask — content
-        │       ├── InvestmentData.java                          # Aggregate data — main saga
-        │       ├── InvestmentAssetData.java                     # Aggregate data — asset universe
-        │       ├── InvestmentContentData.java                   # Aggregate data — content
-        │       ├── InvestmentDataValue.java                     # Common interface for data
-        │       ├── InvestmentArrangement.java
-        │       ├── ClientUser.java
-        │       ├── ModelPortfolio.java
-        │       ├── Allocation.java
-        │       ├── Asset.java
-        │       ├── AssetKey.java
-        │       ├── AssetPrice.java
-        │       ├── PortfolioRiskAssessment.java
-        │       └── RandomParam.java
-        └── test/java/com/backbase/stream/
-            ├── configuration/
-            │   └── InvestmentClientConfigTest.java
-            └── investment/
-                ├── saga/
-                │   ├── InvestmentSagaTest.java
-                │   ├── InvestmentAssetUniverseSagaTest.java
-                │   └── InvestmentContentSagaTest.java
-                └── service/
-                    ├── InvestmentClientServiceTest.java
-                    ├── InvestmentPortfolioServiceTest.java
-                    ├── InvestmentAssetUniverseServiceTest.java
-                    ├── InvestmentCurrencyServiceTest.java
-                    ├── InvestmentModelPortfolioServiceTest.java
-                    ├── InvestmentPortfolioAllocationServiceTest.java
-                    ├── InvestmentAssetPriceServiceTest.java
-                    ├── InvestmentIntradayAssetPriceServiceTest.java
-                    ├── InvestmentRiskAssessmentServiceTest.java
-                    ├── InvestmentRiskQuestionaryServiceTest.java
-                    └── resttemplate/
-                        ├── InvestmentRestAssetUniverseServiceTest.java
-                        ├── InvestmentRestNewsContentServiceTest.java
-                        └── InvestmentRestDocumentContentServiceTest.java
-```
-
----
-
-## Build
-
-```bash
-# Build investment module only (with upstream dependencies)
-mvn clean install -pl stream-investment/investment-core -am
-
-# Build without tests
-mvn clean install -pl stream-investment/investment-core -am -DskipTest -Dmaven.test.skip=true
-```
-
-> **Note:** The build uses `boat-maven-plugin` to generate both **reactive WebClient** and **synchronous RestTemplate** API clients from the Investment Service OpenAPI spec (`investment-service-api`). Generated sources appear under `target/generated-sources/` — do not edit them manually.
-
----
-
-## Testing
-
-Tests follow the standard Stream Services patterns:
-
-- **JUnit 5 + Mockito + reactor-test** (`@ExtendWith(MockitoExtension.class)`)
-- DBS API clients are mocked (`@Mock ClientApi clientApi`, etc.)
-- Reactive chains are verified with `StepVerifier` or `.block()`
-- Configuration wiring is validated with `ApplicationContextRunner`
-
-| Test | What It Validates |
+| Prefix | Module |
 |---|---|
-| `InvestmentSagaTest` | Full saga flow: client → products → portfolios → allocations |
-| `InvestmentAssetUniverseSagaTest` | Asset universe flow: currencies → markets → assets → prices |
-| `InvestmentContentSagaTest` | Content flow: tags → news → documents |
-| `InvestmentClientConfigTest` | Spring context wiring for all Investment API beans |
-| `InvestmentClientServiceTest` | Client upsert logic, deduplication, error handling |
-| `InvestmentPortfolioServiceTest` | Portfolio product and portfolio CRUD |
-| `InvestmentAssetUniverseServiceTest` | Market and asset upsert with image upload |
-| `InvestmentPortfolioAllocationServiceTest` | Allocation generation from portfolio products |
-| _(and more...)_ | Each service has a corresponding unit test |
+| `backbase.stream.legalentity.sink` | Legal entity |
+| `backbase.stream.legalentity.serviceagreement.sink` | Updated service agreement |
+| `backbase.stream.portfolio.sink` | Portfolio |
+| `backbase.stream.limits.worker` | Limits (`enabled`, `continue-on-error`) |
+| `backbase.stream.contact.worker` | Contacts (`continue-on-error`, `sequential-contacts-bulk`, `semaphore-permits-count`) |
+| `backbase.stream.loans.worker` | Loans |
+| `backbase.stream.transaction.worker` | Transactions (`continue-on-error`) |
+| `backbase.stream.paymentorder.worker` | Payment orders |
 
----
+The product properties class does not extend `StreamWorkerConfiguration`. `backbase.stream.product.sink` has only `identity-enabled` (default `false`), `unit-of-work-executors` (default `1`) and `task-executors` (default `3`).
 
-## Key Design Decisions
+See [Configuration](Configuration) for the property reference.
 
-1. **Three separate sagas** — Asset universe, client/portfolio, and content concerns are fully decoupled. This allows running asset setup independently (e.g., on a schedule) without re-processing clients.
+## Related pages
 
-2. **Async bulk price ingestion** — Close prices use the `AsyncBulkGroupsApi` for efficient bulk loading. The saga polls for completion before proceeding to dependent steps (intraday prices, allocations).
-
-3. **Dual client strategy** — Reactive `WebClient` for standard CRUD operations; synchronous `RestTemplate` for multipart/form-data uploads that the generated WebClient wrappers cannot handle.
-
-4. **Idempotent upsert everywhere** — All operations use GET-then-PATCH/POST patterns, making the entire flow safe to retry without creating duplicates.
-
-5. **Concurrency control** — Configurable concurrency limits per operation type prevent overwhelming the Investment Service with too many parallel requests (avoiding 503 errors).
-
-6. **Feature-flag granularity** — Each saga can be individually enabled/disabled, and fine-grained settings control concurrency, default values, and image ingestion.
-
-# Loans Ingestion SAGA
-
-This saga is implemented in the loans-core module, creating loans in DBS's `loan` service. The task for the SAGA is created and triggered in Product Ingestion SAGA as the loan itself is a specific type of arrangement and the arrangement should be created before corresponding loan.
+- [Architecture](Architecture): modules and the Saga and StreamTask pattern.
+- [Legal Entity Ingestion](Legal-Entity-Ingestion), [Product Ingestion](Product-Ingestion), [Transactions and Payment Orders](Transactions-and-Payment-Orders), [Limits, Approvals, Contacts and Loans](Limits-Approvals-Contacts-Loans), [Portfolio Ingestion](Portfolio-Ingestion), [Investment Ingestion](Investment-Ingestion): one page per saga family.
+- [Troubleshooting](Troubleshooting): reading task history when an ingestion fails.
